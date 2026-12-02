@@ -17,6 +17,7 @@ Phases:
 """
 
 import json
+import time
 from datetime import datetime
 import math
 import os
@@ -131,7 +132,6 @@ class RecommenderSystem:
         that will speed up similarity computations.
 
         """
-        # TODO: Implement preprocessing
         self.claus = []
         self.image_matrix = []
         self.pos = {}
@@ -291,6 +291,9 @@ class RecommenderSystem:
         # 3. Sort by similarity (descending)
         # 4. Create and return Gallery with top-k images
 
+        # Retraso experimental: 200 ms por consulta, no durante el precalculo.
+        if not hasattr(self, "_cache_similitud") or self._cache_similitud:
+            time.sleep(0.2)
         gallery = Gallery()
         gallery.images = []
         if not self._preparat:
