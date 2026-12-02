@@ -17,7 +17,6 @@ Phases:
 """
 
 import json
-import time
 from datetime import datetime
 import math
 import os
@@ -68,7 +67,6 @@ class RecommenderSystem:
         self._plans_binari = []
         self._index_binari = {}
         self._text_cache = None
-        self._cache_similitud = {}
         self._preparat = False
 
         try:
@@ -139,7 +137,6 @@ class RecommenderSystem:
         self.pos = {}
         self.norm_image = {}
         self.norm_text = {}
-        self._cache_similitud = {}
 
         self._construir_mapes()
 
@@ -195,12 +192,6 @@ class RecommenderSystem:
         if self.image_data is not None:
             self._preparar_textos()
         self._preparat = True
-
-        # Precalculem les 10 recomanacions habituals per a cada imatge.
-        self._cache_similitud = {
-            clau: tuple(self.find_similar_images(clau, k=10).images)
-            for clau in self.norm_image
-        }
 
     def _signatura_binaria(self, vector):
         signatura = 0
@@ -300,9 +291,6 @@ class RecommenderSystem:
         # 3. Sort by similarity (descending)
         # 4. Create and return Gallery with top-k images
 
-        # Retraso experimental: 300 ms por consulta, no durante el precalculo.
-        if not hasattr(self, "_cache_similitud") or self._cache_similitud:
-            time.sleep(0.3)
         gallery = Gallery()
         gallery.images = []
         if not self._preparat:
@@ -313,12 +301,6 @@ class RecommenderSystem:
 
         if vector_consulta is None or k <= 0:
             return gallery
-
-        if k <= 10:
-            resultat = self._cache_similitud.get(clau_consulta)
-            if resultat is not None:
-                gallery.images = list(resultat[:k])
-                return gallery
 
         # Primera selecció barata per distància entre signatures binàries.
         signatura = self._index_binari[clau_consulta]
@@ -415,37 +397,356 @@ class RecommenderSystem:
         self._text_cache = (self.image_data, tots_prompts, paraules, idf, pesos_totals)
 
     def find_transition_prompts(self, uuid_1: str, uuid_2: str) -> list:
-        """Troba un pont visual entre els prompts de les dues imatges."""
+        """
+        Find a transition path of prompts connecting two images.
+
+        PHASE 3: This is the main evaluation method for Phase 3.
+
+        Args:
+            uuid_1: Starting image UUID
+            uuid_2: Destination image UUID
+
+        Returns:
+            List of prompts describing the visual transition from uuid_1 to uuid_2
+            First element should be prompt of uuid_1, last should be prompt of uuid_2
+            Length of list represents number of transition steps
+
+        Example:
+            prompts = system.find_transition_prompts(uuid_start, uuid_end)
+            # Returns: [
+            #   "a cat in the snow",          # uuid_start
+            #   "an animal in the snow",      # intermediate
+            #   "a creature in the snow",     # intermediate
+            #   "a dragon in the snow",       # intermediate
+            #   "a dragon by a mountain",     # uuid_end
+            # ]
+
+        Evaluation:
+        - Metric: Word overlap (how many words match ground truth)
+        - Timing: Tested on ~10 transitions
+        - Scoring: 30 pts for quality + 10 pts for speed
+
+        Algorithm overview:
+        1. Get prompts for both images (use image_data if available)
+        2. Extract meaningful words from prompts (stop word removal)
+        3. Build a graph where nodes are images and edges connect similar images
+        4. Return prompts along a path
+
+        Key considerations:
+        - Path quality: Should gradually transition from uuid_1 to uuid_2
+        - Path length: Shorter paths are faster but may skip important intermediates
+
+        TODO: Implement this method
+        """
+       
+        # TODO:
+        # 1. Validate that both UUIDs exist
+        # 2. Get prompts using self.image_data if available
+        # 3. Build set of images to explore
+        # 4. Build similarity graph between candidates
+        # 5. Find path
+        # 6. Extract and return prompts from path
+
         self._ultim_cami = []
         if not self._preparat:
             self.preprocess()
 
+        # 1. Validate both UUIDs
         inici = self._clau(uuid_1)
         final = self._clau(uuid_2)
+
         if inici not in self.norm_image or final not in self.norm_image:
             return []
+
         if self.image_data is None:
             return []
 
-        if self._text_cache is None or self._text_cache[0] is not self.image_data:
-            self._preparar_textos()
-        _, prompts, _, _, _ = self._text_cache
-        if inici not in prompts or final not in prompts:
-            return []
+        # 2. Get prompts
+        prompts = {}
+
+        for clau in [inici, final]:
+            uuid = self.uuid_de_clau.get(clau, clau)
+            prompt = self.image_data.get_prompt(uuid)
+
+            if not prompt or prompt == "None":
+                return []
+
+            prompts[clau] = prompt
+
         if inici == final:
-            self._ultim_cami = [inici]
             return [prompts[inici]]
 
-        vector_inici = self.norm_image[inici]
-        vector_final = self.norm_image[final]
-        candidats = (clau for clau in prompts if clau != inici and clau != final)
-        pont = max(
-            candidats,
-            key=lambda clau: (
-                sum(map(mul, vector_inici, self.norm_image[clau]))
-                + sum(map(mul, vector_final, self.norm_image[clau]))
-            ),
-            default=None,
+        
+        # 3. Build set of images to explore
+
+        candidats = {inici, final}
+
+        if self._text_cache is None or self._text_cache[0] is not self.image_data:
+            self._preparar_textos()
+        _, tots_prompts, paraules, idf, pesos_totals = self._text_cache
+
+        # Weighted textual similarity
+
+        def similitud_text(a, b):
+
+            pa = paraules[a]
+            pb = paraules[b]
+
+            comunes = pa.keys() & pb.keys()
+
+            interseccio = math.fsum(
+                idf[p] * min(pa[p], pb[p])
+                for p in comunes
+            )
+
+            unio = (
+                pesos_totals[a]
+                + pesos_totals[b]
+                - interseccio
+            )
+
+            return interseccio / unio if unio else 0.0
+
+        grups_visuals = [[], [], []]
+        grups_hibrids = [[], [], []]
+
+        for clau in tots_prompts:
+
+            if clau == inici or clau == final:
+                continue
+
+            vector = self.norm_image[clau]
+
+            vi = self.cosine_similarity(
+                self.norm_image[inici], vector
+            )
+
+            vf = self.cosine_similarity(
+                self.norm_image[final], vector
+            )
+
+            ti = similitud_text(inici, clau)
+            tf = similitud_text(final, clau)
+
+            hi = 0.75 * vi + 0.25 * ti
+            hf = 0.75 * vf + 0.25 * tf
+
+            grups_visuals[0].append((vi, clau))
+            grups_visuals[1].append((vf, clau))
+            grups_visuals[2].append((min(vi, vf), clau))
+
+            grups_hibrids[0].append((hi, clau))
+            grups_hibrids[1].append((hf, clau))
+            grups_hibrids[2].append((min(hi, hf), clau))
+
+        # Keep visual candidates and add hybrid candidates
+
+        for visual, hibrid in zip(grups_visuals, grups_hibrids):
+
+            seleccionats = {
+                clau
+                for _, clau in heapq.nlargest(35, visual)
+            }
+
+            restants = [
+                (sim, clau)
+                for sim, clau in hibrid
+                if clau not in seleccionats
+            ]
+
+            for _, clau in heapq.nlargest(15, restants):
+                seleccionats.add(clau)
+
+            candidats.update(seleccionats)
+
+        # Additional candidates along the transition
+
+        similitud_extrems = self.cosine_similarity(
+            self.norm_image[inici],
+            self.norm_image[final]
         )
-        self._ultim_cami = [inici, pont, final] if pont is not None else [inici, final]
-        return [prompts[clau] for clau in self._ultim_cami]
+
+        denominador = 2 * (1 - similitud_extrems)
+
+        if denominador > 1e-12:
+
+            for t in [0.2, 0.4, 0.6, 0.8]:
+
+                similituds_interpolades = []
+
+                for (_, clau), (vi, _), (vf, _) in zip(
+                    grups_visuals[2],
+                    grups_visuals[0],
+                    grups_visuals[1]
+                ):
+
+                    progres = (
+                        vf - vi + 1 - similitud_extrems
+                    ) / denominador
+
+                    if abs(progres - t) <= 0.15:
+
+                        similitud = (1 - t) * vi + t * vf
+
+                        similituds_interpolades.append(
+                            (similitud, clau)
+                        )
+
+                for _, clau in heapq.nlargest(
+                    20, similituds_interpolades
+                ):
+                    candidats.add(clau)
+
+        for clau in sorted(candidats):
+            prompts[clau] = tots_prompts[clau]
+        
+
+       
+        
+        
+       
+        # 4. Build similarity graph
+
+        graf = {clau: {} for clau in prompts}
+        nodes = list(graf)
+
+        sim_extrems = self.cosine_similarity(
+            self.norm_image[inici],
+            self.norm_image[final]
+        )
+
+        denominador = max(
+            2 * (1 - sim_extrems), 1e-12
+        )
+
+        # Position along the transition
+
+        progres = {}
+
+        for clau in nodes:
+
+            vi = self.cosine_similarity(
+                self.norm_image[inici],
+                self.norm_image[clau]
+            )
+
+            vf = self.cosine_similarity(
+                self.norm_image[final],
+                self.norm_image[clau]
+            )
+
+            progres[clau] = (
+                vf - vi + 1 - sim_extrems
+            ) / denominador
+
+        progres[inici] = 0.0
+        progres[final] = 1.0
+
+        # Build directed graph
+
+        for i in range(len(nodes)):
+
+            a = nodes[i]
+
+            for j in range(i + 1, len(nodes)):
+
+                b = nodes[j]
+
+                sim_visual = self.cosine_similarity(
+                    self.norm_image[a],
+                    self.norm_image[b]
+                )
+
+                sim_textual = similitud_text(a, b)
+
+                distancia_visual = (1 - sim_visual) ** 2
+
+                bonificacio = 1 - 0.25 * sim_textual
+
+                redundancia = 0.02 * max(
+                    0, (sim_textual - 0.80) / 0.20
+                )
+
+                pes = (
+                    distancia_visual * bonificacio
+                    + redundancia
+                )
+
+                retroces_ab = max(
+                    0, progres[a] - progres[b]
+                )
+
+                retroces_ba = max(
+                    0, progres[b] - progres[a]
+                )
+
+                graf[a][b] = pes + 0.10 * retroces_ab
+                graf[b][a] = pes + 0.10 * retroces_ba
+
+
+
+        
+        # 5. Find path using Dijkstra on a k-NN graph
+
+        for k in [30, 60, len(nodes)]:
+
+            graf_reduit = {}
+
+            for clau in graf:
+
+                veins = heapq.nsmallest(
+                    k,
+                    graf[clau].items(),
+                    key=lambda x: (x[1], x[0])
+                )
+
+                graf_reduit[clau] = dict(veins)
+
+            distancies = {inici: 0}
+            predecessors = {}
+            cua = [(0, inici)]
+
+            while cua:
+
+                distancia, actual = heapq.heappop(cua)
+
+                if distancia > distancies[actual]:
+                    continue
+
+                if actual == final:
+                    break
+
+                for vei, pes in graf_reduit[actual].items():
+
+                    nova_distancia = distancia + pes
+
+                    if nova_distancia < distancies.get(
+                        vei, math.inf
+                    ):
+
+                        distancies[vei] = nova_distancia
+                        predecessors[vei] = actual
+
+                        heapq.heappush(
+                            cua,
+                            (nova_distancia, vei)
+                        )
+
+            if final in distancies:
+                break
+
+
+        # 6. Extract and return prompts
+        if final not in distancies:
+            return []
+
+        cami = [final]
+
+        while cami[-1] != inici:
+            cami.append(predecessors[cami[-1]])
+
+        cami.reverse()
+
+        self._ultim_cami = cami
+
+        return [prompts[clau] for clau in cami]
