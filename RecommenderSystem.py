@@ -17,11 +17,15 @@ Phases:
 """
 
 import json
+from datetime import datetime
 import math
 import os
-from Gallery import Gallery
+import random
+from operator import mul
 import heapq
-
+import re
+from Gallery import Gallery
+from collections import Counter
 
 
 class RecommenderSystem:
@@ -56,6 +60,13 @@ class RecommenderSystem:
         self.pos = {}
         self.norm_image = {}
         self.norm_text = {}
+        self._plans_index = []
+        self._index_imatges = {}
+        self._signatures = {}
+        self._min_candidats = 2750
+        self._plans_binari = []
+        self._index_binari = {}
+        self._text_cache = None
         self._preparat = False
 
         try:
@@ -144,7 +155,71 @@ class RecommenderSystem:
                 entrada["text_embedding"] = self._normalitzar(emb_text)
                 self.norm_text[clau] = entrada["text_embedding"]
 
+        # Index aproximat per signes de projeccions aleatories (LSH).
+        self._plans_index = []
+        self._index_imatges = {}
+        self._signatures = {}
+        if self.norm_image:
+            dimensio = len(next(iter(self.norm_image.values())))
+            generador = random.Random(42)
+            self._plans_index = [
+                [generador.gauss(0, 1) for _ in range(dimensio)]
+                for _ in range(8)
+            ]
+            for clau, vector in self.norm_image.items():
+                signatura = self._signatura(vector)
+                self._signatures[clau] = signatura
+                self._index_imatges.setdefault(signatura, []).append(clau)
+
+        # Signatures binàries disperses per seleccionar candidats ràpidament.
+        self._plans_binari = []
+        self._index_binari = {}
+        if self.norm_image:
+            dimensio = len(next(iter(self.norm_image.values())))
+            generador_binari = random.Random(431)
+            mida_pla = min(32, dimensio)
+            self._plans_binari = [
+                (generador_binari.sample(range(dimensio), mida_pla),
+                 [generador_binari.choice((-1, 1)) for _ in range(mida_pla)])
+                for _ in range(128)
+            ]
+            self._index_binari = {
+                clau: self._signatura_binaria(vector)
+                for clau, vector in self.norm_image.items()
+            }
+
+        self._text_cache = None
+        if self.image_data is not None:
+            self._preparar_textos()
         self._preparat = True
+
+    def _signatura_binaria(self, vector):
+        signatura = 0
+        for i, (indices, signes) in enumerate(self._plans_binari):
+            if sum(vector[j] * signe for j, signe in zip(indices, signes)) >= 0:
+                signatura |= 1 << i
+        return signatura
+
+    def _signatura(self, vector):
+        """Calcula a quin costat dels plans es troba un vector."""
+        signatura = 0
+        for i, pla in enumerate(self._plans_index):
+            if sum(a * b for a, b in zip(vector, pla)) >= 0:
+                signatura |= 1 << i
+        return signatura
+
+    def _candidats_index(self, clau_consulta, k):
+        """Consulta els grups mes propers fins a reunir prou candidats."""
+        signatura = self._signatures[clau_consulta]
+        grups = sorted(self._index_imatges,
+                       key=lambda grup: ((grup ^ signatura).bit_count(), grup))
+        candidats = []
+        objectiu = min(len(self.norm_image), max(self._min_candidats, k + 1))
+        for grup in grups:
+            candidats.extend(self._index_imatges[grup])
+            if len(candidats) >= objectiu:
+                break
+        return candidats
 
     @staticmethod
     def cosine_similarity(vec_a, vec_b):
@@ -180,7 +255,7 @@ class RecommenderSystem:
         # Return similarity (handle division by zero)
         return dot / (norm_a * norm_b) if norm_a and norm_b else 0.0
         """
-        return sum(a * b for a, b in zip(vec_a, vec_b)) #Com ja tenim calculats els vectors normalitzats no cal tornar-ho a fer
+        return sum(map(mul, vec_a, vec_b))  # Vectors ja normalitzats
 
     def find_similar_images(self, query_uuid: str, k: int = 10) -> Gallery:
         """
@@ -227,20 +302,99 @@ class RecommenderSystem:
         if vector_consulta is None or k <= 0:
             return gallery
 
-        similituts = []
+        # Primera selecció barata per distància entre signatures binàries.
+        signatura = self._index_binari[clau_consulta]
+        quantitat = max(100, k)
+        propers = heapq.nsmallest(
+            quantitat,
+            (((signatura ^ bits).bit_count(), clau)
+             for clau, bits in self._index_binari.items() if clau != clau_consulta),
+        )
+        top = heapq.nlargest(
+            k,
+            ((sum(map(mul, vector_consulta, self.norm_image[clau])), clau)
+             for _, clau in propers),
+            key=lambda imatge: imatge[0],
+        )
 
-        for clau, vector in self.norm_image.items():
-            if clau == clau_consulta:  # S'exclou la imatge de la query
-                continue
-
-            similitud = self.cosine_similarity(vector_consulta, vector)
-            similituts.append((similitud, clau))
-
-        top = heapq.nlargest(k, similituts, key=lambda imatge: imatge[0])
+        # Si els candidats són poc similars, fem servir l'índex anterior.
+        if top and top[-1][0] < 0.60 and len(propers) < len(self.norm_image) - 1:
+            top = heapq.nlargest(
+                k,
+                ((sum(map(mul, vector_consulta, self.norm_image[clau])), clau)
+                 for clau in self._candidats_index(clau_consulta, k)
+                 if clau != clau_consulta),
+                key=lambda imatge: imatge[0],
+            )
 
         for similitud, clau in top:
             gallery.images.append(clau)
         return gallery
+
+    def _preparar_textos(self):
+        """Prepara una vegada els pesos textuals dels prompts disponibles."""
+        prompts = {}
+        stop_words = {
+            "the", "a", "an", "and", "or", "but",
+            "in", "on", "at", "to", "for", "of",
+            "by", "with", "is", "are", "was",
+            "were", "be", "been", "being", "have",
+            "has", "had", "do", "does", "did",
+            "will", "would", "should", "could",
+            "may", "might", "must", "can", "that",
+            "this", "it", "as", "from", "up",
+            "about", "out", "if", "so", "than",
+            "no", "not", "only", "own", "such",
+            "too", "very", "just"
+        }
+
+        tots_prompts = prompts.copy()
+
+        for clau in self.norm_image:
+
+            if clau in tots_prompts:
+                continue
+
+            uuid = self.uuid_de_clau.get(clau, clau)
+            prompt = self.image_data.get_prompt(uuid)
+
+            if prompt and prompt != "None":
+                tots_prompts[clau] = prompt
+
+        # Extract word frequencies
+
+        paraules = {}
+        frequencia_documents = Counter()
+
+        for clau, prompt in tots_prompts.items():
+
+            tokens = re.findall(r"\b[a-z]+\b", prompt.lower())
+
+            comptador = Counter(
+                p for p in tokens if p not in stop_words
+            )
+
+            paraules[clau] = comptador
+            frequencia_documents.update(comptador.keys())
+
+        # Calculate IDF weights
+
+        n = len(tots_prompts)
+
+        idf = {
+            p: math.log((n + 1) / (freq + 1)) + 1
+            for p, freq in frequencia_documents.items()
+        }
+
+        pesos_totals = {
+            clau: math.fsum(
+                idf[p] * freq
+                for p, freq in comptador.items()
+            )
+            for clau, comptador in paraules.items()
+        }
+
+        self._text_cache = (self.image_data, tots_prompts, paraules, idf, pesos_totals)
 
     def find_transition_prompts(self, uuid_1: str, uuid_2: str) -> list:
         """
@@ -297,6 +451,7 @@ class RecommenderSystem:
         if not self._preparat:
             self.preprocess()
 
+        # 1. Validate both UUIDs
         inici = self._clau(uuid_1)
         final = self._clau(uuid_2)
 
@@ -306,6 +461,7 @@ class RecommenderSystem:
         if self.image_data is None:
             return []
 
+        # 2. Get prompts
         prompts = {}
 
         for clau in [inici, final]:
@@ -320,63 +476,173 @@ class RecommenderSystem:
         if inici == final:
             return [prompts[inici]]
 
+        
+        # 3. Build set of images to explore
+
         candidats = {inici, final}
 
-        similituds_inici = []
-        similituds_final = []
-        similituds_pont = []
+        if self._text_cache is None or self._text_cache[0] is not self.image_data:
+            self._preparar_textos()
+        _, tots_prompts, paraules, idf, pesos_totals = self._text_cache
 
-        for clau, vector in self.norm_image.items():
+        # Weighted textual similarity
+
+        def similitud_text(a, b):
+
+            pa = paraules[a]
+            pb = paraules[b]
+
+            comunes = pa.keys() & pb.keys()
+
+            interseccio = math.fsum(
+                idf[p] * min(pa[p], pb[p])
+                for p in comunes
+            )
+
+            unio = (
+                pesos_totals[a]
+                + pesos_totals[b]
+                - interseccio
+            )
+
+            return interseccio / unio if unio else 0.0
+
+        grups_visuals = [[], [], []]
+        grups_hibrids = [[], [], []]
+
+        for clau in tots_prompts:
 
             if clau == inici or clau == final:
                 continue
 
-            uuid = self.uuid_de_clau.get(clau, clau)
-            prompt = self.image_data.get_prompt(uuid)
+            vector = self.norm_image[clau]
 
-            if not prompt or prompt == "None":
-                continue
-
-            sim_inici = self.cosine_similarity(
-                self.norm_image[inici],
-                vector
+            vi = self.cosine_similarity(
+                self.norm_image[inici], vector
             )
 
-            sim_final = self.cosine_similarity(
-                self.norm_image[final],
-                vector
+            vf = self.cosine_similarity(
+                self.norm_image[final], vector
             )
 
-            sim_pont = min(sim_inici, sim_final)
+            ti = similitud_text(inici, clau)
+            tf = similitud_text(final, clau)
 
-            similituds_inici.append((sim_inici, clau))
-            similituds_final.append((sim_final, clau))
-            similituds_pont.append((sim_pont, clau))
+            hi = 0.75 * vi + 0.25 * ti
+            hf = 0.75 * vf + 0.25 * tf
 
-        for similituds in [
-            similituds_inici,
-            similituds_final,
-            similituds_pont
-        ]:
+            grups_visuals[0].append((vi, clau))
+            grups_visuals[1].append((vf, clau))
+            grups_visuals[2].append((min(vi, vf), clau))
 
-            top = heapq.nlargest(50, similituds)
+            grups_hibrids[0].append((hi, clau))
+            grups_hibrids[1].append((hf, clau))
+            grups_hibrids[2].append((min(hi, hf), clau))
 
-            for similitud, clau in top:
-                candidats.add(clau)
+        # Keep visual candidates and add hybrid candidates
+
+        for visual, hibrid in zip(grups_visuals, grups_hibrids):
+
+            seleccionats = {
+                clau
+                for _, clau in heapq.nlargest(35, visual)
+            }
+
+            restants = [
+                (sim, clau)
+                for sim, clau in hibrid
+                if clau not in seleccionats
+            ]
+
+            for _, clau in heapq.nlargest(15, restants):
+                seleccionats.add(clau)
+
+            candidats.update(seleccionats)
+
+        # Additional candidates along the transition
+
+        similitud_extrems = self.cosine_similarity(
+            self.norm_image[inici],
+            self.norm_image[final]
+        )
+
+        denominador = 2 * (1 - similitud_extrems)
+
+        if denominador > 1e-12:
+
+            for t in [0.2, 0.4, 0.6, 0.8]:
+
+                similituds_interpolades = []
+
+                for (_, clau), (vi, _), (vf, _) in zip(
+                    grups_visuals[2],
+                    grups_visuals[0],
+                    grups_visuals[1]
+                ):
+
+                    progres = (
+                        vf - vi + 1 - similitud_extrems
+                    ) / denominador
+
+                    if abs(progres - t) <= 0.15:
+
+                        similitud = (1 - t) * vi + t * vf
+
+                        similituds_interpolades.append(
+                            (similitud, clau)
+                        )
+
+                for _, clau in heapq.nlargest(
+                    20, similituds_interpolades
+                ):
+                    candidats.add(clau)
 
         for clau in sorted(candidats):
+            prompts[clau] = tots_prompts[clau]
+        
 
-            uuid = self.uuid_de_clau.get(clau, clau)
-            prompt = self.image_data.get_prompt(uuid)
-
-            if prompt and prompt != "None":
-                prompts[clau] = prompt
-
+       
+        
         
        
-        #Graf
+        # 4. Build similarity graph
+
         graf = {clau: {} for clau in prompts}
         nodes = list(graf)
+
+        sim_extrems = self.cosine_similarity(
+            self.norm_image[inici],
+            self.norm_image[final]
+        )
+
+        denominador = max(
+            2 * (1 - sim_extrems), 1e-12
+        )
+
+        # Position along the transition
+
+        progres = {}
+
+        for clau in nodes:
+
+            vi = self.cosine_similarity(
+                self.norm_image[inici],
+                self.norm_image[clau]
+            )
+
+            vf = self.cosine_similarity(
+                self.norm_image[final],
+                self.norm_image[clau]
+            )
+
+            progres[clau] = (
+                vf - vi + 1 - sim_extrems
+            ) / denominador
+
+        progres[inici] = 0.0
+        progres[final] = 1.0
+
+        # Build directed graph
 
         for i in range(len(nodes)):
 
@@ -386,41 +652,91 @@ class RecommenderSystem:
 
                 b = nodes[j]
 
-                similitud = self.cosine_similarity(
+                sim_visual = self.cosine_similarity(
                     self.norm_image[a],
                     self.norm_image[b]
                 )
 
-                pes = (1 - similitud) ** 2
+                sim_textual = similitud_text(a, b)
 
-                graf[a][b] = pes
-                graf[b][a] = pes
+                distancia_visual = (1 - sim_visual) ** 2
+
+                bonificacio = 1 - 0.25 * sim_textual
+
+                redundancia = 0.02 * max(
+                    0, (sim_textual - 0.80) / 0.20
+                )
+
+                pes = (
+                    distancia_visual * bonificacio
+                    + redundancia
+                )
+
+                retroces_ab = max(
+                    0, progres[a] - progres[b]
+                )
+
+                retroces_ba = max(
+                    0, progres[b] - progres[a]
+                )
+
+                graf[a][b] = pes + 0.10 * retroces_ab
+                graf[b][a] = pes + 0.10 * retroces_ba
 
 
 
+        
+        # 5. Find path using Dijkstra on a k-NN graph
 
-        #Dijsktra
-        distancies = {inici: 0}
-        predecessors = {}
-        cua = [(0, inici)]
+        for k in [30, 60, len(nodes)]:
 
-        while cua:
-            distancia, actual = heapq.heappop(cua)
+            graf_reduit = {}
 
-            if distancia > distancies[actual]:
-                continue
+            for clau in graf:
 
-            if actual == final:
+                veins = heapq.nsmallest(
+                    k,
+                    graf[clau].items(),
+                    key=lambda x: (x[1], x[0])
+                )
+
+                graf_reduit[clau] = dict(veins)
+
+            distancies = {inici: 0}
+            predecessors = {}
+            cua = [(0, inici)]
+
+            while cua:
+
+                distancia, actual = heapq.heappop(cua)
+
+                if distancia > distancies[actual]:
+                    continue
+
+                if actual == final:
+                    break
+
+                for vei, pes in graf_reduit[actual].items():
+
+                    nova_distancia = distancia + pes
+
+                    if nova_distancia < distancies.get(
+                        vei, math.inf
+                    ):
+
+                        distancies[vei] = nova_distancia
+                        predecessors[vei] = actual
+
+                        heapq.heappush(
+                            cua,
+                            (nova_distancia, vei)
+                        )
+
+            if final in distancies:
                 break
 
-            for vei, pes in graf[actual].items():
-                nova_distancia = distancia + pes
 
-                if nova_distancia < distancies.get(vei, math.inf):
-                    distancies[vei] = nova_distancia
-                    predecessors[vei] = actual
-                    heapq.heappush(cua, (nova_distancia, vei))
-
+        # 6. Extract and return prompts
         if final not in distancies:
             return []
 
