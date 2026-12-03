@@ -760,22 +760,6 @@ class RecommenderSystem:
 
         cami.reverse()
 
-        # Afegim un pont central si el camí encara no el conté.
-        if grups_visuals[0]:
-            parell = max(
-                zip(grups_visuals[0], grups_visuals[1]),
-                key=lambda valors: valors[0][0] + valors[1][0],
-            )
-            (sim_inici, pont), (sim_final, _) = parell
-            if pont not in cami:
-                posicio = (sim_final - sim_inici + 1 - sim_extrems) / denominador
-                index = next(
-                    (i for i in range(1, len(cami) - 1)
-                     if progres[cami[i]] > posicio),
-                    len(cami) - 1,
-                )
-                cami.insert(index, pont)
-
         self._ultim_cami = cami
 
         return [prompts[clau] for clau in cami]
