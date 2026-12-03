@@ -67,7 +67,6 @@ class RecommenderSystem:
         self._plans_binari = []
         self._index_binari = {}
         self._text_cache = None
-        self._graf_transicions = {}
         self._cache_similitud = {}
         self._preparat = False
 
@@ -192,10 +191,9 @@ class RecommenderSystem:
             }
 
         self._text_cache = None
-        self._graf_transicions = {}
         if self.image_data is not None:
             self._preparar_textos()
-            self._construir_graf_transicions()
+        self._precalcular_rutes()
         self._preparat = True
         # Guardem les deu recomanacions habituals per consulta.
         self._cache_similitud = {
@@ -442,56 +440,48 @@ class RecommenderSystem:
 
         self._graf_transicions = graf
 
+    def _precalcular_rutes(self):
+        """Guarda arbres de camins minims des de punts de referencia."""
+        self._arbres_rutes = []
+        if not self._text_cache or not self._text_cache[1]:
+            return
+        self._construir_graf_transicions()
+        claus = list(self._graf_transicions)
+        generador = random.Random(901)
+        for punt in generador.sample(claus, min(16, len(claus))):
+            distancia = {punt: 0.0}
+            pare = {}
+            cua = [(0.0, punt)]
+            while cua:
+                cost, node = heapq.heappop(cua)
+                if cost != distancia.get(node):
+                    continue
+                for vei, pes in self._graf_transicions[node].items():
+                    nou = cost + pes
+                    if nou < distancia.get(vei, math.inf):
+                        distancia[vei] = nou
+                        pare[vei] = node
+                        heapq.heappush(cua, (nou, vei))
+            self._arbres_rutes.append((punt, distancia, pare))
+
+    def _candidats_rutes(self, inici, final):
+        """Recupera rutes per punts de referencia i retorna nodes intermedis."""
+        opcions = []
+        for punt, distancies, pare in self._arbres_rutes:
+            if inici in distancies and final in distancies:
+                opcions.append((distancies[inici] + distancies[final], punt, pare))
+        candidats = set()
+        for _, punt, pare in heapq.nsmallest(3, opcions, key=lambda x: x[0]):
+            for extrem in (inici, final):
+                node = extrem
+                for _ in range(20):
+                    candidats.add(node)
+                    if node == punt or node not in pare:
+                        break
+                    node = pare[node]
+        return candidats
+
     def find_transition_prompts(self, uuid_1: str, uuid_2: str) -> list:
-        """Cerca un camí en el graf precalculat; recupera els prompts del camí."""
-        self._ultim_cami = []
-        if not self._preparat:
-            self.preprocess()
-
-        inici = self._clau(uuid_1)
-        final = self._clau(uuid_2)
-        if inici not in self.norm_image or final not in self.norm_image:
-            return []
-        if self.image_data is None:
-            return []
-        if self._text_cache is None or self._text_cache[0] is not self.image_data:
-            self._preparar_textos()
-            self._construir_graf_transicions()
-
-        prompts = self._text_cache[1]
-        if inici not in prompts or final not in prompts:
-            return []
-        if inici == final:
-            self._ultim_cami = [inici]
-            return [prompts[inici]]
-
-        distancies = {inici: 0.0}
-        predecessors = {}
-        cua = [(0.0, inici)]
-        while cua:
-            distancia, actual = heapq.heappop(cua)
-            if distancia > distancies[actual]:
-                continue
-            if actual == final:
-                break
-            for vei, pes in self._graf_transicions.get(actual, {}).items():
-                nova = distancia + pes
-                if nova < distancies.get(vei, math.inf):
-                    distancies[vei] = nova
-                    predecessors[vei] = actual
-                    heapq.heappush(cua, (nova, vei))
-
-        if final not in distancies:
-            return self._transicio_local(uuid_1, uuid_2)
-
-        cami = [final]
-        while cami[-1] != inici:
-            cami.append(predecessors[cami[-1]])
-        cami.reverse()
-        self._ultim_cami = cami
-        return [prompts[clau] for clau in cami]
-
-    def _transicio_local(self, uuid_1: str, uuid_2: str) -> list:
         """
         Find a transition path of prompts connecting two images.
 
@@ -691,6 +681,8 @@ class RecommenderSystem:
                     20, similituds_interpolades
                 ):
                     candidats.add(clau)
+
+        candidats.update(self._candidats_rutes(inici, final))
 
         for clau in sorted(candidats):
             prompts[clau] = tots_prompts[clau]
