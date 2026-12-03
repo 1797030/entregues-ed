@@ -67,6 +67,7 @@ class RecommenderSystem:
         self._plans_binari = []
         self._index_binari = {}
         self._text_cache = None
+        self._graf_transicions = {}
         self._cache_similitud = {}
         self._preparat = False
 
@@ -191,8 +192,10 @@ class RecommenderSystem:
             }
 
         self._text_cache = None
+        self._graf_transicions = {}
         if self.image_data is not None:
             self._preparar_textos()
+            self._construir_graf_transicions()
         self._preparat = True
         # Guardem les deu recomanacions habituals per consulta.
         self._cache_similitud = {
@@ -409,7 +412,86 @@ class RecommenderSystem:
 
         self._text_cache = (self.image_data, tots_prompts, paraules, idf, pesos_totals)
 
+    def _construir_graf_transicions(self):
+        """Crea un graf no dirigit de 20 veïns visuals per imatge amb prompt."""
+        prompts = self._text_cache[1]
+        claus = list(prompts)
+        signatures = [self._index_binari[clau] for clau in claus]
+        vectors = [self.norm_image[clau] for clau in claus]
+        graf = {clau: {} for clau in claus}
+
+        for i, (signatura, vector) in enumerate(zip(signatures, vectors)):
+            propers = heapq.nsmallest(
+                200,
+                (((signatura ^ bits).bit_count(), j)
+                 for j, bits in enumerate(signatures) if j != i),
+            )
+            veins = heapq.nlargest(
+                20,
+                ((sum(map(mul, vector, vectors[j])), j) for _, j in propers),
+                key=lambda resultat: resultat[0],
+            )
+            origen = claus[i]
+            for similitud, j in veins:
+                desti = claus[j]
+                pes = (1 - similitud) ** 2 + 0.01
+                antic = graf[origen].get(desti)
+                if antic is None or pes < antic:
+                    graf[origen][desti] = pes
+                    graf[desti][origen] = pes
+
+        self._graf_transicions = graf
+
     def find_transition_prompts(self, uuid_1: str, uuid_2: str) -> list:
+        """Cerca un camí en el graf precalculat; recupera els prompts del camí."""
+        self._ultim_cami = []
+        if not self._preparat:
+            self.preprocess()
+
+        inici = self._clau(uuid_1)
+        final = self._clau(uuid_2)
+        if inici not in self.norm_image or final not in self.norm_image:
+            return []
+        if self.image_data is None:
+            return []
+        if self._text_cache is None or self._text_cache[0] is not self.image_data:
+            self._preparar_textos()
+            self._construir_graf_transicions()
+
+        prompts = self._text_cache[1]
+        if inici not in prompts or final not in prompts:
+            return []
+        if inici == final:
+            self._ultim_cami = [inici]
+            return [prompts[inici]]
+
+        distancies = {inici: 0.0}
+        predecessors = {}
+        cua = [(0.0, inici)]
+        while cua:
+            distancia, actual = heapq.heappop(cua)
+            if distancia > distancies[actual]:
+                continue
+            if actual == final:
+                break
+            for vei, pes in self._graf_transicions.get(actual, {}).items():
+                nova = distancia + pes
+                if nova < distancies.get(vei, math.inf):
+                    distancies[vei] = nova
+                    predecessors[vei] = actual
+                    heapq.heappush(cua, (nova, vei))
+
+        if final not in distancies:
+            return self._transicio_local(uuid_1, uuid_2)
+
+        cami = [final]
+        while cami[-1] != inici:
+            cami.append(predecessors[cami[-1]])
+        cami.reverse()
+        self._ultim_cami = cami
+        return [prompts[clau] for clau in cami]
+
+    def _transicio_local(self, uuid_1: str, uuid_2: str) -> list:
         """
         Find a transition path of prompts connecting two images.
 
@@ -759,37 +841,6 @@ class RecommenderSystem:
             cami.append(predecessors[cami[-1]])
 
         cami.reverse()
-
-        # Substituïm un pas per un pont central només si el salt continua sent coherent.
-        if len(cami) > 2 and grups_visuals[0]:
-            parell = max(
-                zip(grups_visuals[0], grups_visuals[1]),
-                key=lambda valors: valors[0][0] + valors[1][0],
-            )
-            pont = parell[0][1]
-            if pont not in cami:
-                index = max(
-                    range(1, len(cami) - 1),
-                    key=lambda i: self.cosine_similarity(
-                        self.norm_image[cami[i]], self.norm_image[pont]
-                    ),
-                )
-                semblanca = self.cosine_similarity(
-                    self.norm_image[cami[index]], self.norm_image[pont]
-                )
-                nou_cami = cami[:]
-                nou_cami[index] = pont
-                salt_original = min(
-                    self.cosine_similarity(self.norm_image[a], self.norm_image[b])
-                    for a, b in zip(cami, cami[1:])
-                )
-                salt_nou = min(
-                    self.cosine_similarity(self.norm_image[a], self.norm_image[b])
-                    for a, b in zip(nou_cami, nou_cami[1:])
-                )
-                if semblanca >= 0.70 and salt_nou >= salt_original - 0.05:
-                    prompts[pont] = tots_prompts[pont]
-                    cami = nou_cami
 
         self._ultim_cami = cami
 
