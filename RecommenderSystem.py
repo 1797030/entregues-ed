@@ -671,9 +671,6 @@ class RecommenderSystem:
                 )
 
                 sim_textual = similitud_text(a, b)
-                if a in self.norm_text and b in self.norm_text:
-                    semantica = self.cosine_similarity(self.norm_text[a], self.norm_text[b])
-                    sim_visual = (1 - 0.3) * sim_visual + 0.3 * semantica
 
                 distancia_visual = (1 - sim_visual) ** 2
 
@@ -762,6 +759,39 @@ class RecommenderSystem:
             cami.append(predecessors[cami[-1]])
 
         cami.reverse()
+
+        # Evitem repetir prompts pràcticament idèntics en passos consecutius.
+        canvi = True
+        while canvi and len(cami) > 2:
+            canvi = False
+            for i in range(len(cami) - 1):
+                paraules_a = paraules[cami[i]].keys()
+                paraules_b = paraules[cami[i + 1]].keys()
+                unio = paraules_a | paraules_b
+                solapament = len(paraules_a & paraules_b) / len(unio) if unio else 0
+                if solapament < 0.85:
+                    continue
+
+                if i == 0:
+                    eliminar = 1
+                elif i + 1 == len(cami) - 1:
+                    eliminar = i
+                else:
+                    salt_esquerre = self.cosine_similarity(
+                        self.norm_image[cami[i - 1]], self.norm_image[cami[i + 1]]
+                    )
+                    salt_dret = self.cosine_similarity(
+                        self.norm_image[cami[i]], self.norm_image[cami[i + 2]]
+                    )
+                    eliminar = i if salt_esquerre >= salt_dret else i + 1
+                if self.cosine_similarity(
+                    self.norm_image[cami[eliminar - 1]],
+                    self.norm_image[cami[eliminar + 1]],
+                ) < 0.70:
+                    continue
+                cami.pop(eliminar)
+                canvi = True
+                break
 
         self._ultim_cami = cami
 
