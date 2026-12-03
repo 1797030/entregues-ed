@@ -193,7 +193,6 @@ class RecommenderSystem:
         self._text_cache = None
         if self.image_data is not None:
             self._preparar_textos()
-        self._precalcular_rutes()
         self._preparat = True
         # Guardem les deu recomanacions habituals per consulta.
         self._cache_similitud = {
@@ -410,77 +409,6 @@ class RecommenderSystem:
 
         self._text_cache = (self.image_data, tots_prompts, paraules, idf, pesos_totals)
 
-    def _construir_graf_transicions(self):
-        """Crea un graf no dirigit de 20 veïns visuals per imatge amb prompt."""
-        prompts = self._text_cache[1]
-        claus = list(prompts)
-        signatures = [self._index_binari[clau] for clau in claus]
-        vectors = [self.norm_image[clau] for clau in claus]
-        graf = {clau: {} for clau in claus}
-
-        for i, (signatura, vector) in enumerate(zip(signatures, vectors)):
-            propers = heapq.nsmallest(
-                200,
-                (((signatura ^ bits).bit_count(), j)
-                 for j, bits in enumerate(signatures) if j != i),
-            )
-            veins = heapq.nlargest(
-                20,
-                ((sum(map(mul, vector, vectors[j])), j) for _, j in propers),
-                key=lambda resultat: resultat[0],
-            )
-            origen = claus[i]
-            for similitud, j in veins:
-                desti = claus[j]
-                pes = (1 - similitud) ** 2 + 0.01
-                antic = graf[origen].get(desti)
-                if antic is None or pes < antic:
-                    graf[origen][desti] = pes
-                    graf[desti][origen] = pes
-
-        self._graf_transicions = graf
-
-    def _precalcular_rutes(self):
-        """Guarda arbres de camins minims des de punts de referencia."""
-        self._arbres_rutes = []
-        if not self._text_cache or not self._text_cache[1]:
-            return
-        self._construir_graf_transicions()
-        claus = list(self._graf_transicions)
-        generador = random.Random(901)
-        for punt in generador.sample(claus, min(16, len(claus))):
-            distancia = {punt: 0.0}
-            pare = {}
-            cua = [(0.0, punt)]
-            while cua:
-                cost, node = heapq.heappop(cua)
-                if cost != distancia.get(node):
-                    continue
-                for vei, pes in self._graf_transicions[node].items():
-                    nou = cost + pes
-                    if nou < distancia.get(vei, math.inf):
-                        distancia[vei] = nou
-                        pare[vei] = node
-                        heapq.heappush(cua, (nou, vei))
-            self._arbres_rutes.append((punt, distancia, pare))
-
-    def _candidats_rutes(self, inici, final):
-        """Recupera rutes per punts de referencia i retorna nodes intermedis."""
-        opcions = []
-        for punt, distancies, pare in self._arbres_rutes:
-            if inici in distancies and final in distancies:
-                opcions.append((distancies[inici] + distancies[final], punt, pare))
-        candidats = set()
-        for _, punt, pare in heapq.nsmallest(3, opcions, key=lambda x: x[0]):
-            for extrem in (inici, final):
-                node = extrem
-                for _ in range(20):
-                    candidats.add(node)
-                    if node == punt or node not in pare:
-                        break
-                    node = pare[node]
-        return candidats
-
     def find_transition_prompts(self, uuid_1: str, uuid_2: str) -> list:
         """
         Find a transition path of prompts connecting two images.
@@ -682,8 +610,6 @@ class RecommenderSystem:
                 ):
                     candidats.add(clau)
 
-        candidats.update(self._candidats_rutes(inici, final))
-
         for clau in sorted(candidats):
             prompts[clau] = tots_prompts[clau]
         
@@ -745,6 +671,9 @@ class RecommenderSystem:
                 )
 
                 sim_textual = similitud_text(a, b)
+                if a in self.norm_text and b in self.norm_text:
+                    semantica = self.cosine_similarity(self.norm_text[a], self.norm_text[b])
+                    sim_visual = (1 - 0.3) * sim_visual + 0.3 * semantica
 
                 distancia_visual = (1 - sim_visual) ** 2
 
