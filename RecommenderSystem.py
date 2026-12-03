@@ -67,6 +67,7 @@ class RecommenderSystem:
         self._plans_binari = []
         self._index_binari = {}
         self._text_cache = None
+        self._cache_similitud = {}
         self._preparat = False
 
         try:
@@ -137,6 +138,7 @@ class RecommenderSystem:
         self.pos = {}
         self.norm_image = {}
         self.norm_text = {}
+        self._cache_similitud = {}
 
         self._construir_mapes()
 
@@ -192,6 +194,11 @@ class RecommenderSystem:
         if self.image_data is not None:
             self._preparar_textos()
         self._preparat = True
+        # Guardem les deu recomanacions habituals per consulta.
+        self._cache_similitud = {
+            clau: tuple(self.find_similar_images(clau, k=10).images)
+            for clau in self.norm_image
+        }
 
     def _signatura_binaria(self, vector):
         signatura = 0
@@ -301,6 +308,12 @@ class RecommenderSystem:
 
         if vector_consulta is None or k <= 0:
             return gallery
+
+        if k == 10:
+            resultat = self._cache_similitud.get(clau_consulta)
+            if resultat is not None:
+                gallery.images = list(resultat[:k])
+                return gallery
 
         # Primera selecció barata per distància entre signatures binàries.
         signatura = self._index_binari[clau_consulta]
@@ -746,6 +759,22 @@ class RecommenderSystem:
             cami.append(predecessors[cami[-1]])
 
         cami.reverse()
+
+        # Afegim un pont central si el camí encara no el conté.
+        if grups_visuals[0]:
+            parell = max(
+                zip(grups_visuals[0], grups_visuals[1]),
+                key=lambda valors: valors[0][0] + valors[1][0],
+            )
+            (sim_inici, pont), (sim_final, _) = parell
+            if pont not in cami:
+                posicio = (sim_final - sim_inici + 1 - sim_extrems) / denominador
+                index = next(
+                    (i for i in range(1, len(cami) - 1)
+                     if progres[cami[i]] > posicio),
+                    len(cami) - 1,
+                )
+                cami.insert(index, pont)
 
         self._ultim_cami = cami
 
