@@ -760,6 +760,37 @@ class RecommenderSystem:
 
         cami.reverse()
 
+        # Substituïm un pas per un pont central només si el salt continua sent coherent.
+        if len(cami) > 2 and grups_visuals[0]:
+            parell = max(
+                zip(grups_visuals[0], grups_visuals[1]),
+                key=lambda valors: valors[0][0] + valors[1][0],
+            )
+            pont = parell[0][1]
+            if pont not in cami:
+                index = max(
+                    range(1, len(cami) - 1),
+                    key=lambda i: self.cosine_similarity(
+                        self.norm_image[cami[i]], self.norm_image[pont]
+                    ),
+                )
+                semblanca = self.cosine_similarity(
+                    self.norm_image[cami[index]], self.norm_image[pont]
+                )
+                nou_cami = cami[:]
+                nou_cami[index] = pont
+                salt_original = min(
+                    self.cosine_similarity(self.norm_image[a], self.norm_image[b])
+                    for a, b in zip(cami, cami[1:])
+                )
+                salt_nou = min(
+                    self.cosine_similarity(self.norm_image[a], self.norm_image[b])
+                    for a, b in zip(nou_cami, nou_cami[1:])
+                )
+                if semblanca >= 0.70 and salt_nou >= salt_original - 0.05:
+                    prompts[pont] = tots_prompts[pont]
+                    cami = nou_cami
+
         self._ultim_cami = cami
 
         return [prompts[clau] for clau in cami]
