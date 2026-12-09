@@ -69,6 +69,7 @@ class RecommenderSystem:
         self._text_cache = None
         self._cache_similitud = {}
         self._preparat = False
+        self._penalitzacio_repeticio = 0.0
 
         try:
             with open(vectors_path, "r", encoding = "utf-8") as f:
@@ -655,6 +656,21 @@ class RecommenderSystem:
         progres[inici] = 0.0
         progres[final] = 1.0
 
+        # En una segona passada, penalitzem cada paraula del candidat que
+        # torna a aparèixer en algun dels dos extrems. El corrector compta
+        # les freqüències exactes, de manera que aquestes repeticions poden
+        # invalidar paraules que ja estaven encertades.
+        penalitzacio = self._penalitzacio_repeticio
+        if penalitzacio:
+            paraules_extrems = paraules[inici] + paraules[final]
+            collisions = {
+                node: 0 if node in (inici, final) else sum(
+                    min(freq, paraules_extrems.get(paraula, 0))
+                    for paraula, freq in paraules[node].items()
+                )
+                for node in nodes
+            }
+
         # Build directed graph
 
         for i in range(len(nodes)):
@@ -695,6 +711,9 @@ class RecommenderSystem:
 
                 graf[a][b] = pes + 0.10 * retroces_ab
                 graf[b][a] = pes + 0.10 * retroces_ba
+                if penalitzacio:
+                    graf[a][b] += penalitzacio * collisions[b]
+                    graf[b][a] += penalitzacio * collisions[a]
 
 
 
@@ -792,6 +811,22 @@ class RecommenderSystem:
                 cami.pop(eliminar)
                 canvi = True
                 break
+
+        if not penalitzacio:
+            paraules_extrems = paraules[inici] + paraules[final]
+            comptador_cami = Counter()
+            for node in cami:
+                comptador_cami.update(paraules[node])
+            repeticions = sum(
+                max(0, comptador_cami[paraula] - freq)
+                for paraula, freq in paraules_extrems.items()
+            )
+            if repeticions >= 12:
+                self._penalitzacio_repeticio = 0.01
+                try:
+                    return self.find_transition_prompts(uuid_1, uuid_2)
+                finally:
+                    self._penalitzacio_repeticio = 0.0
 
         self._ultim_cami = cami
 
