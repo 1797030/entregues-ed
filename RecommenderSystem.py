@@ -688,6 +688,17 @@ class RecommenderSystem:
 
                 sim_textual = similitud_text(a, b)
 
+                # En la segona passada, desincentivem ponts consecutius
+                # que repeteixen paraules entre ells. No afecta les arestes
+                # que toquen l'inici o el final.
+                if penalitzacio and a not in (inici, final) and b not in (inici, final):
+                    comunes = paraules[a].keys() & paraules[b].keys()
+                    repeticions_arista = sum(
+                        min(paraules[a][p], paraules[b][p]) for p in comunes
+                    )
+                else:
+                    repeticions_arista = 0
+
                 distancia_visual = (1 - sim_visual) ** 2
 
                 bonificacio = 1 - 0.25 * sim_textual
@@ -699,6 +710,7 @@ class RecommenderSystem:
                 pes = (
                     distancia_visual * bonificacio
                     + redundancia
+                    + 0.001 * repeticions_arista
                 )
 
                 retroces_ab = max(
