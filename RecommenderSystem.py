@@ -961,6 +961,57 @@ class RecommenderSystem:
         return cami
 
 
+    def _rutes_beam(self, graf, inici, final, progres):
+        """Genera caminos diversos sin volver a calcular similitudes."""
+        veinat = {}
+        for node, arestes in graf.items():
+            curts = heapq.nsmallest(14, arestes.items(), key=lambda p: (p[1], p[0]))
+            if final != node and final not in dict(curts):
+                curts.append((final, arestes[final]))
+            veinat[node] = curts
+
+        frontera = [(0.0, (inici,))]
+        complets = []
+        for _ in range(8):
+            nous = []
+            for cost, ruta in frontera:
+                actual = ruta[-1]
+                for seguent, pes in veinat[actual]:
+                    if seguent in ruta:
+                        continue
+                    if seguent != final and progres[seguent] < progres[actual] - 0.08:
+                        continue
+                    nou_cost = cost + pes + 0.004
+                    nova_ruta = ruta + (seguent,)
+                    if seguent == final:
+                        complets.append((nou_cost, nova_ruta))
+                    else:
+                        nous.append((nou_cost, nova_ruta))
+            if not nous:
+                break
+            nous.sort(key=lambda x: (x[0], x[1]))
+            frontera = []
+            per_ultim = Counter()
+            for item in nous:
+                node = item[1][-1]
+                if per_ultim[node] >= 2:
+                    continue
+                per_ultim[node] += 1
+                frontera.append(item)
+                if len(frontera) >= 80:
+                    break
+        complets.sort(key=lambda x: (x[0], x[1]))
+        resultat = []
+        vistes = set()
+        for _, ruta in complets:
+            if ruta not in vistes:
+                vistes.add(ruta)
+                resultat.append(ruta)
+            if len(resultat) >= 80:
+                break
+        return resultat
+
+
     # ==========================================================
     # PHASE 3: TRANSITION PATHS
     # ==========================================================
@@ -1018,29 +1069,6 @@ class RecommenderSystem:
             self._ultim_cami = [inici]
 
             return [tots_prompts[inici]]
-
-        # Punto medio visual entre los extremos: busca en todo el corpus.
-        alternatives = (clau for clau in tots_prompts
-                        if clau not in (inici, final))
-        if self._matriu is not None:
-            v = (self._matriu[self.pos[inici]]
-                 + self._matriu[self.pos[final]])
-            puntuacions = self._matriu @ v
-            millor = max(alternatives,
-                         key=lambda clau: (float(puntuacions[self.pos[clau]]), clau),
-                         default=None)
-        else:
-            va = self.norm_image[inici]
-            vb = self.norm_image[final]
-            millor = max(alternatives,
-                         key=lambda clau: (
-                             self.cosine_similarity(va, self.norm_image[clau])
-                             + self.cosine_similarity(vb, self.norm_image[clau]),
-                             clau),
-                         default=None)
-        self._ultim_cami = ([inici, millor, final] if millor is not None
-                           else [inici, final])
-        return [tots_prompts[clau] for clau in self._ultim_cami]
 
         prompts = {
             inici: tots_prompts[inici],
@@ -1439,6 +1467,44 @@ class RecommenderSystem:
         # 7. RETURN PROMPTS
         # ======================================================
 
+        if len(cami) >= 4:
+            alternatives = self._rutes_beam(graf, inici, final, progres)
+            comptador_actual = Counter()
+            for node in cami:
+                comptador_actual.update(paraules[node])
+            vistos = {prompts[node] for node in cami}
+            for _ in range(2):
+                millor = None
+                provats = set(vistos)
+                for ruta in alternatives[:80]:
+                    for node in ruta[1:-1]:
+                        if prompts[node] in provats:
+                            continue
+                        provats.add(prompts[node])
+                        repetides = sum(freq for mot, freq in paraules[node].items()
+                                        if mot in comptador_actual)
+                        if repetides > 0:
+                            continue
+                        noves = sum(freq for mot, freq in paraules[node].items()
+                                    if mot not in comptador_actual)
+                        candidat = (noves - repetides, noves, -repetides,
+                                     prompts[node], node)
+                        if millor is None or candidat > millor:
+                            millor = candidat
+                if millor is None:
+                    break
+                nou_node = millor[-1]
+                vistos.add(prompts[nou_node])
+                comptador_actual.update(paraules[nou_node])
+                posicio = min(
+                    range(1, len(cami)),
+                    key=lambda i: (
+                        (1 - self.cosine_similarity(self.norm_image[cami[i-1]], self.norm_image[nou_node])) ** 2
+                        + (1 - self.cosine_similarity(self.norm_image[nou_node], self.norm_image[cami[i]])) ** 2
+                        - (1 - self.cosine_similarity(self.norm_image[cami[i-1]], self.norm_image[cami[i]])) ** 2
+                    )
+                )
+                cami = cami[:posicio] + [nou_node] + cami[posicio:]
         self._ultim_cami = cami
 
         return [
