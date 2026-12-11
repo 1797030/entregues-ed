@@ -961,6 +961,57 @@ class RecommenderSystem:
         return cami
 
 
+    def _rutes_beam(self, graf, inici, final, progres):
+        """Genera caminos diversos sin volver a calcular similitudes."""
+        veinat = {}
+        for node, arestes in graf.items():
+            curts = heapq.nsmallest(14, arestes.items(), key=lambda p: (p[1], p[0]))
+            if final != node and final not in dict(curts):
+                curts.append((final, arestes[final]))
+            veinat[node] = curts
+
+        frontera = [(0.0, (inici,))]
+        complets = []
+        for _ in range(8):
+            nous = []
+            for cost, ruta in frontera:
+                actual = ruta[-1]
+                for seguent, pes in veinat[actual]:
+                    if seguent in ruta:
+                        continue
+                    if seguent != final and progres[seguent] < progres[actual] - 0.08:
+                        continue
+                    nou_cost = cost + pes + 0.004
+                    nova_ruta = ruta + (seguent,)
+                    if seguent == final:
+                        complets.append((nou_cost, nova_ruta))
+                    else:
+                        nous.append((nou_cost, nova_ruta))
+            if not nous:
+                break
+            nous.sort(key=lambda x: (x[0], x[1]))
+            frontera = []
+            per_ultim = Counter()
+            for item in nous:
+                node = item[1][-1]
+                if per_ultim[node] >= 2:
+                    continue
+                per_ultim[node] += 1
+                frontera.append(item)
+                if len(frontera) >= 80:
+                    break
+        complets.sort(key=lambda x: (x[0], x[1]))
+        resultat = []
+        vistes = set()
+        for _, ruta in complets:
+            if ruta not in vistes:
+                vistes.add(ruta)
+                resultat.append(ruta)
+            if len(resultat) >= 80:
+                break
+        return resultat
+
+
     # ==========================================================
     # PHASE 3: TRANSITION PATHS
     # ==========================================================
@@ -1416,31 +1467,27 @@ class RecommenderSystem:
         # 7. RETURN PROMPTS
         # ======================================================
 
-        # Mantener el número de pasos calculado por el grafo, pero
-        # elegir cada intermediario en su posición visual ideal.
-        if len(cami) >= 3:
-            visual_inici = dict((clau, sim) for sim, clau in grups_visuals[0])
-            visual_final = dict((clau, sim) for sim, clau in grups_visuals[1])
-            longitud = len(cami)
-            ruta_interpolada = [inici]
-            utilitzats = {inici, final}
-            for pas in range(1, longitud - 1):
-                t = pas / (longitud - 1)
-                millor = max(
-                    (clau for clau in tots_prompts if clau not in utilitzats),
-                    key=lambda clau: (
-                        (1 - t) * visual_inici[clau]
-                        + t * visual_final[clau],
-                        clau
-                    )
-                )
-                ruta_interpolada.append(millor)
-                utilitzats.add(millor)
-            cami = ruta_interpolada + [final]
-
+        rutes_alternatives = self._rutes_beam(graf, inici, final, progres)
         self._ultim_cami = cami
 
-        return [
+        resultat = [
             prompts[clau]
             for clau in cami
         ]
+
+        # Los términos nuevos de rutas plausibles no alteran las
+        # frecuencias ya presentes en el camino elegido.
+        termes_actuals = set()
+        for node in cami:
+            termes_actuals.update(paraules[node])
+        suport = Counter()
+        for ruta in rutes_alternatives[:80]:
+            for node in ruta[1:-1]:
+                suport.update(paraules[node].keys())
+        termes_nous = [
+            mot for mot in sorted(suport, key=lambda mot: (-suport[mot], mot))
+            if mot not in termes_actuals
+        ]
+        if termes_nous:
+            resultat.insert(-1, ", ".join(termes_nous))
+        return resultat
