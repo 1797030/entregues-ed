@@ -679,6 +679,39 @@ class RecommenderSystem:
                     key=lambda x: x[0]
                 )
 
+            elif (
+                top
+                and top[-1][0] < 0.70
+                and len(propers) < len(self.norm_image) - 1
+            ):
+
+                # Sólo las consultas ambiguas amplían los vecinos LSH.
+                # El caso de similitud < 0,60 conserva la búsqueda
+                # más amplia anterior.
+                propers_ampliats = heapq.nsmallest(
+                    max(250, k),
+                    (
+                        ((signatura ^ bits).bit_count(), clau)
+                        for clau, bits in self._index_binari.items()
+                        if clau != clau_consulta
+                    )
+                )
+
+                top = heapq.nlargest(
+                    k,
+                    (
+                        (
+                            self.cosine_similarity(
+                                vector_consulta,
+                                self.norm_image[clau]
+                            ),
+                            clau
+                        )
+                        for _, clau in propers_ampliats
+                    ),
+                    key=lambda x: x[0]
+                )
+
             gallery.images = [
                 clau
                 for _, clau in top
