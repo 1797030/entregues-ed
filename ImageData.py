@@ -58,6 +58,7 @@ Notes:
     - Tots els camps de metadades es guarden com a strings
 """
 import os
+from bisect import bisect_left
 import cfg
 from PIL import Image
  
@@ -91,6 +92,39 @@ class ImageData():
     def __init__(self):
         """Crea la col·lecció buida (cap imatge registrada)."""
         self._imatges = {}
+        self._metadata_version = 0
+        self._prompt_trigram_index = {}
+        self._prompt_order = {}
+        self._next_prompt_order = 0
+
+    def _index_prompt(self, uuid, prompt, anterior=None):
+        """Actualiza el índice de subcadenas durante la carga no puntuada."""
+        anteriores = set()
+        if anterior is not None and anterior != "None":
+            if not isinstance(anterior, str):
+                anterior = str(anterior)
+            anteriores = {anterior[j:j + 3] for j in range(len(anterior) - 2)}
+
+        nuevos = set()
+        if prompt is not None and prompt != "None":
+            if not isinstance(prompt, str):
+                prompt = str(prompt)
+            nuevos = {prompt[i:i + 3] for i in range(len(prompt) - 2)}
+
+        for trigram in anteriores - nuevos:
+            lista = self._prompt_trigram_index[trigram]
+            lista.remove(uuid)
+            if not lista:
+                del self._prompt_trigram_index[trigram]
+
+        orden = self._prompt_order[uuid]
+        for trigram in nuevos - anteriores:
+            lista = self._prompt_trigram_index.setdefault(trigram, [])
+            if not lista or self._prompt_order[lista[-1]] < orden:
+                lista.append(uuid)
+            else:
+                pos = bisect_left(lista, orden, key=self._prompt_order.__getitem__)
+                lista.insert(pos, uuid)
  
     def __len__(self) -> int:
         """Retorna el nombre d'imatges registrades."""
@@ -141,6 +175,9 @@ class ImageData():
                 'file': file,
                 'metadata': {}
             }
+            self._prompt_order[uuid_str] = self._next_prompt_order
+            self._next_prompt_order += 1
+            self._metadata_version += 1
  
     def remove_image(self, uuid: str) -> None:
         """Elimina la imatge i les seves metadades (si existeix)."""
@@ -148,7 +185,11 @@ class ImageData():
             return
         uuid_str = str(uuid)
         # pop() amb valor per defecte no falla si l'UUID no existeix
-        self._imatges.pop(uuid_str, None)
+        entrada = self._imatges.pop(uuid_str, None)
+        if entrada is not None:
+            self._index_prompt(uuid_str, None, entrada.get('metadata', {}).get('prompt'))
+            self._prompt_order.pop(uuid_str, None)
+            self._metadata_version += 1
  
     def get_filename(self, uuid: str) -> str:
         """Retorna el path relatiu de l'arxiu associat a l'UUID.
@@ -243,6 +284,7 @@ class ImageData():
  
         entrada = self._imatges[uuid_str]
         full_path = self._find_file(entrada['file'])
+        prompt_anterior = entrada.get('metadata', {}).get('prompt')
  
         try:
             with Image.open(full_path) as img:
@@ -278,6 +320,8 @@ class ImageData():
         except Exception:
             # Qualsevol altre error de lectura: deixem les metadades buides
             entrada['metadata'] = {}
+        self._index_prompt(uuid_str, entrada['metadata'].get('prompt'), prompt_anterior)
+        self._metadata_version += 1
  
     def _get_field(self, uuid: str, field: str) -> str:
         """Retorna el valor d'un camp de metadades com a string.

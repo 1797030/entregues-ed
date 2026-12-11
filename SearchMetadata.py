@@ -59,6 +59,8 @@ import cfg
 class SearchMetadata:
     def __init__(self, image_data):
         self.image_data = image_data
+        self._prompt_cache = None
+        self._prompt_cache_version = None
 
     def __str__(self):
         n = len(self.image_data) if self.image_data is not None else 0
@@ -80,16 +82,59 @@ class SearchMetadata:
         resultat = []
         for uuid in self.image_data._imatges:
             valor = getter_func(uuid)
-            if valor is not None and valor != "None":
+            if valor is not None:
                 if not isinstance(valor, str):
                     valor = str(valor)
-                if valor.find(sub) != -1:
+                if valor != "None" and valor.find(sub) != -1:
                     resultat.append(uuid)
         return resultat
 
     def prompt(self, sub: str) -> list:
-        # Retorna els UUID de les imatges el prompt de les quals conté la subcadena
-        return self._cercar_subcadena(self.image_data.get_prompt, sub)
+        if sub is None:
+            return []
+        if not isinstance(sub, str):
+            try:
+                sub = str(sub)
+            except Exception:
+                return []
+        if not self.image_data or not hasattr(self.image_data, '_imatges'):
+            return []
+
+        imatges = self.image_data._imatges
+        versio = getattr(self.image_data, '_metadata_version', None)
+        if versio is None:
+            # Compatibilitat amb altres implementacions d'ImageData.
+            return [uuid for uuid, entrada in imatges.items()
+                    if (valor := entrada.get('metadata', {}).get('prompt')) is not None
+                    and valor != "None"
+                    and sub in (valor if isinstance(valor, str) else str(valor))]
+
+        index = getattr(self.image_data, '_prompt_trigram_index', None)
+        ordre = getattr(self.image_data, '_prompt_order', None)
+        if len(sub) >= 3 and index is not None and ordre is not None:
+            resultat = []
+            candidats = index.get(sub[:3], ())
+            if not isinstance(candidats, list):
+                candidats = sorted(candidats, key=ordre.__getitem__)
+            for uuid in candidats:
+                valor = imatges[uuid].get('metadata', {}).get('prompt')
+                if valor is not None and valor != "None":
+                    if sub in (valor if isinstance(valor, str) else str(valor)):
+                        resultat.append(uuid)
+            return resultat
+
+        clau_versio = (versio, len(imatges))
+        if self._prompt_cache_version != clau_versio:
+            self._prompt_cache = []
+            for uuid, entrada in imatges.items():
+                valor = entrada.get('metadata', {}).get('prompt')
+                if valor is not None and valor != "None":
+                    self._prompt_cache.append(
+                        (uuid, valor if isinstance(valor, str) else str(valor))
+                    )
+            self._prompt_cache_version = clau_versio
+
+        return [uuid for uuid, valor in self._prompt_cache if sub in valor]
 
     def model(self, sub: str) -> list:
         # Retorna els UUID de les imatges el model de les quals conté la subcadena

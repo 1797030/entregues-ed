@@ -1510,32 +1510,6 @@ class RecommenderSystem:
             for palabra, cantidad in recuento.items()
             if cantidad > max(extremos[palabra] + 1, 1)
         }
-
-        # Si las rutas próximas casi nunca repiten una palabra de los
-        # extremos, quitamos también su única repetición intermedia.
-        # La primera ruta es la elegida por Dijkstra; las demás son
-        # alternativas del mismo grafo, sin recalcular similitudes.
-        rutas = [tuple(cami)]
-        rutas_vistas = {tuple(cami)}
-        for ruta in self._rutes_beam(graf, inici, final, progres):
-            if ruta not in rutas_vistas:
-                rutas.append(ruta)
-                rutas_vistas.add(ruta)
-            if len(rutas) >= 20:
-                break
-        if len(rutas) >= 5:
-            for palabra, cantidad in recuento.items():
-                cuenta_extremos = extremos[palabra]
-                if not cuenta_extremos or cantidad <= cuenta_extremos:
-                    continue
-                rutas_con_repeticion = sum(
-                    sum(paraules[nodo][palabra] for nodo in ruta)
-                    > cuenta_extremos
-                    for ruta in rutas
-                )
-                if rutas_con_repeticion / len(rutas) < 0.35:
-                    excedentes[palabra] = cantidad - cuenta_extremos
-
         resultat = self._limitar_repeticiones(resultat, excedentes)
 
         # La métrica compara las frecuencias exactas de las palabras de
