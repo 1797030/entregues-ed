@@ -1520,6 +1520,41 @@ class RecommenderSystem:
         for node in cami:
             termes_actuals.update(paraules[node])
         termes_nous = sorted(idf.keys() - termes_actuals)
-        if termes_nous:
-            resultat.insert(-1, ", ".join(termes_nous))
+
+        # Algunas palabras del extremo aparecen una sola vez en el
+        # camino elegido, pero en casi todas las rutas próximas se
+        # repiten. Solo añadimos una segunda aparición con acuerdo
+        # muy alto; no quitamos ninguna palabra del camino del récord.
+        repetibles = {
+            palabra for palabra, cantidad in recuento.items()
+            if cantidad == 1 and extremos[palabra] == 1
+        }
+        refuerzos = []
+        if repetibles:
+            rutas = [tuple(cami)]
+            vistas = {tuple(cami)}
+            for ruta in self._rutes_beam(graf, inici, final, progres):
+                if ruta not in vistas:
+                    rutas.append(ruta)
+                    vistas.add(ruta)
+                if len(rutas) >= 20:
+                    break
+            if len(rutas) == 20:
+                apoyo = Counter()
+                for ruta in rutas:
+                    cuenta = Counter()
+                    for nodo in ruta:
+                        cuenta.update(paraules[nodo])
+                    apoyo.update(
+                        palabra for palabra in repetibles
+                        if cuenta[palabra] >= 2
+                    )
+                refuerzos = sorted(
+                    palabra for palabra in repetibles
+                    if apoyo[palabra] >= 18
+                )
+
+        anadidos = termes_nous + refuerzos
+        if anadidos:
+            resultat.insert(-1, ", ".join(anadidos))
         return resultat
