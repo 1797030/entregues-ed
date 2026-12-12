@@ -1155,7 +1155,14 @@ class RecommenderSystem:
                 - interseccio
             )
 
-            return interseccio / unio if unio else 0.0
+            lexical = interseccio / unio if unio else 0.0
+            if a not in self.norm_text or b not in self.norm_text:
+                return lexical
+            semantic = max(0.0, self.cosine_similarity(
+                self.norm_text[a], self.norm_text[b]
+            ))
+            weight = 0.25
+            return (1 - weight) * lexical + weight * semantic
 
         # ======================================================
         # 3. BUILD CANDIDATES
