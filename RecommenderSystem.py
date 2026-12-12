@@ -14,6 +14,7 @@ import re
 
 from operator import mul
 from collections import Counter
+from array import array
 from Gallery import Gallery
 
 
@@ -326,6 +327,7 @@ class RecommenderSystem:
                     resultat.images
                 )
 
+        self._preparar_cache_transicions()
         self._cache_preparada = True
 
 
@@ -737,6 +739,8 @@ class RecommenderSystem:
     # ==========================================================
 
     def _preparar_textos(self):
+        self._visuals_transicio = None
+        self._pos_transicio = {}
 
         stop_words = {
             "the", "a", "an", "and", "or", "but",
@@ -1078,6 +1082,32 @@ class RecommenderSystem:
     # PHASE 3: TRANSITION PATHS
     # ==========================================================
 
+    def _preparar_cache_transicions(self):
+        """Productes visuals exactes triangulars durant el preprocessament."""
+        if self._text_cache is None:
+            return
+        claus = list(self._text_cache[1])
+        producte = getattr(math, "sumprod", self.cosine_similarity)
+        vectors = [self.norm_image[k] for k in claus]
+        try:
+            files = [array("d", (producte(v, w) for w in vectors[:i]))
+                     for i, v in enumerate(vectors)]
+        except MemoryError:
+            self._visuals_transicio = None
+            self._pos_transicio = {}
+            return
+        self._visuals_transicio = files
+        self._pos_transicio = {k: i for i, k in enumerate(claus)}
+
+    def _producte_visual_transicio(self, a, b):
+        files = getattr(self, "_visuals_transicio", None)
+        pos = getattr(self, "_pos_transicio", {})
+        i, j = pos.get(a), pos.get(b)
+        if files is not None and i is not None and j is not None and i != j:
+            return files[i][j] if i > j else files[j][i]
+        producte = getattr(math, "sumprod", self.cosine_similarity)
+        return producte(self.norm_image[a], self.norm_image[b])
+
     def find_transition_prompts(
         self,
         uuid_1: str,
@@ -1266,15 +1296,8 @@ class RecommenderSystem:
 
                 vector = self.norm_image[clau]
 
-                vi = producte(
-                    vector_inici,
-                    vector
-                )
-
-                vf = producte(
-                    vector_final,
-                    vector
-                )
+                vi = self._producte_visual_transicio(inici, clau)
+                vf = self._producte_visual_transicio(final, clau)
 
             similituds_extrems[clau] = (vi, vf)
             if vi + vf > millor_suma:
@@ -1441,10 +1464,7 @@ class RecommenderSystem:
 
                 else:
 
-                    sim_visual = producte(
-                        self.norm_image[a],
-                        self.norm_image[b]
-                    )
+                    sim_visual = self._producte_visual_transicio(a, b)
 
                 sim_textual = similitud_text(a, b)
 
