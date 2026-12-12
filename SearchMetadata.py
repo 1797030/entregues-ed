@@ -113,7 +113,10 @@ class SearchMetadata:
         ordre = getattr(self.image_data, '_prompt_order', None)
         if len(sub) >= 3 and index is not None and ordre is not None:
             resultat = []
-            candidats = index.get(sub[:3], ())
+            candidats = min(
+                (index.get(sub[i:i + 3], ()) for i in range(len(sub) - 2)),
+                key=len,
+            )
             if not isinstance(candidats, list):
                 candidats = sorted(candidats, key=ordre.__getitem__)
             for uuid in candidats:
