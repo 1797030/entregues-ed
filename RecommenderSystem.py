@@ -1543,6 +1543,47 @@ class RecommenderSystem:
             for palabra, cantidad in recuento.items()
             if cantidad > max(extremos[palabra] + 1, 1)
         }
+
+        # Solo retocamos recuentos con acuerdo muy alto entre caminos
+        # alternativos. La ruta original pesa también en la votación.
+        rutas = [tuple(cami)]
+        vistas = {tuple(cami)}
+        for ruta in self._rutes_beam(graf, inici, final, progres):
+            if ruta not in vistas:
+                rutas.append(ruta)
+                vistas.add(ruta)
+            if len(rutas) >= 80:
+                break
+        comparables = [ruta for ruta in rutas if len(ruta) == len(cami)]
+        if len(comparables) < 5:
+            comparables = rutas[:20]
+
+        refuerzos = []
+        if len(comparables) >= 5:
+            cuentas_rutas = []
+            vocabulario_rutas = set(recuento)
+            for ruta in comparables:
+                cuenta = Counter()
+                for nodo in ruta:
+                    cuenta.update(paraules[nodo])
+                cuentas_rutas.append(cuenta)
+                vocabulario_rutas.update(cuenta)
+
+            for palabra in vocabulario_rutas:
+                maximo = max(extremos[palabra] + 1, 1)
+                actual = max(1, min(recuento[palabra], maximo))
+                votos = Counter(
+                    max(1, min(cuenta[palabra], maximo))
+                    for cuenta in cuentas_rutas
+                )
+                elegido, apoyo = votos.most_common(1)[0]
+                if elegido == actual or apoyo * 10 < 9 * len(comparables):
+                    continue
+                if elegido < actual:
+                    excedentes[palabra] = recuento[palabra] - elegido
+                else:
+                    refuerzos.extend([palabra] * (elegido - actual))
+
         resultat = self._limitar_repeticiones(resultat, excedentes)
 
         # La métrica compara las frecuencias exactas de las palabras de
@@ -1553,6 +1594,7 @@ class RecommenderSystem:
         for node in cami:
             termes_actuals.update(paraules[node])
         termes_nous = sorted(idf.keys() - termes_actuals)
-        if termes_nous:
-            resultat.insert(-1, ", ".join(termes_nous))
+        anadidos = termes_nous + refuerzos
+        if anadidos:
+            resultat.insert(-1, ", ".join(anadidos))
         return resultat
