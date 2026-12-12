@@ -757,6 +757,7 @@ class RecommenderSystem:
 
         frequencia_documents = Counter()
         minims = {}
+        repeticions_per_prompt = Counter()
 
         if self.image_data is not None:
 
@@ -789,10 +790,20 @@ class RecommenderSystem:
                 paraules[clau] = comptador
                 for paraula, freq in comptador.items():
                     minims[paraula] = min(minims.get(paraula, freq), freq)
+                    if freq > 1:
+                        repeticions_per_prompt[paraula, freq] += 1
 
                 frequencia_documents.update(
                     comptador.keys()
                 )
+
+        # Conservem repeticions internes si almenys un terç dels prompts
+        # que contenen la paraula en tenen exactament aquesta quantitat.
+        self._repeticions_habituals = {
+            (mot, quantitat)
+            for (mot, quantitat), casos in repeticions_per_prompt.items()
+            if quantitat > minims[mot] and 3 * casos >= frequencia_documents[mot]
+        }
 
         n = len(tots_prompts)
 
@@ -1575,12 +1586,17 @@ class RecommenderSystem:
             for clau in cami
         ]
 
-        # Conservem els extrems i una sola contribucio interior per
-        # paraula, amb la frequencia minima observada en un prompt.
-        extremos = paraules[inici] + paraules[final]
+        # Distingim les repeticions dins d'un mateix prompt de les que
+        # provenen de sumar diversos intermediaris. Només compta el màxim.
+        habituals = {}
+        for node in cami[1:-1]:
+            for mot, quantitat in paraules[node].items():
+                if quantitat > 1 and (mot, quantitat) in self._repeticions_habituals:
+                    habituals[mot] = max(habituals.get(mot, 0), quantitat)
+        extremos = paraules_extrems
         excedentes = {}
         for palabra, cantidad in comptador_cami.items():
-            limite = extremos[palabra] + minims[palabra]
+            limite = extremos[palabra] + habituals.get(palabra, minims[palabra])
             if cantidad > limite:
                 excedentes[palabra] = cantidad - limite
         resultat = self._limitar_repeticiones(resultat, excedentes)
