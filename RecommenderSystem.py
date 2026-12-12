@@ -1544,10 +1544,6 @@ class RecommenderSystem:
         excedentes = {}
         for palabra, cantidad in comptador_cami.items():
             limite = extremos[palabra] + minims[palabra]
-            # Una palabra poco frecuente presente en un solo extremo
-            # conserva esa unica aparicion, sin refuerzo interior.
-            if extremos[palabra] == 1 and idf[palabra] > 1 + math.log(10):
-                limite = 1
             if cantidad > limite:
                 excedentes[palabra] = cantidad - limite
         resultat = self._limitar_repeticiones(resultat, excedentes)
