@@ -19,7 +19,7 @@ from Gallery import Gallery
 
 
 # Activar només si NumPy està autoritzat a l'entorn d'entrega.
-UTILITZAR_NUMPY = True
+UTILITZAR_NUMPY = False
 
 try:
     if UTILITZAR_NUMPY:
@@ -750,6 +750,7 @@ class RecommenderSystem:
         paraules = {}
 
         frequencia_documents = Counter()
+        minims = {}
 
         if self.image_data is not None:
 
@@ -780,6 +781,8 @@ class RecommenderSystem:
                 )
 
                 paraules[clau] = comptador
+                for paraula, freq in comptador.items():
+                    minims[paraula] = min(minims.get(paraula, freq), freq)
 
                 frequencia_documents.update(
                     comptador.keys()
@@ -809,7 +812,8 @@ class RecommenderSystem:
             tots_prompts,
             paraules,
             idf,
-            pesos_totals
+            pesos_totals,
+            minims
         )
 
 
@@ -1112,7 +1116,8 @@ class RecommenderSystem:
             tots_prompts,
             paraules,
             idf,
-            pesos_totals
+            pesos_totals,
+            minims
         ) = self._text_cache
 
         if (
@@ -1519,6 +1524,9 @@ class RecommenderSystem:
                     segon_cami,
                     paraules
                 )
+                comptador_cami.clear()
+                for node in cami:
+                    comptador_cami.update(paraules[node])
 
         # ======================================================
         # 7. RETURN PROMPTS
@@ -1531,28 +1539,20 @@ class RecommenderSystem:
             for clau in cami
         ]
 
-        # Los caminos largos pueden repetir palabras frecuentes más
-        # veces que la referencia. Conservamos ambos extremos y como
-        # máximo una aparición adicional por palabra en el interior.
-        recuento = Counter()
-        for node in cami:
-            recuento.update(paraules[node])
+        # Conservem els extrems i una sola contribucio interior per
+        # paraula, amb la frequencia minima observada en un prompt.
         extremos = paraules[inici] + paraules[final]
-        excedentes = {
-            palabra: cantidad - max(extremos[palabra] + 1, 1)
-            for palabra, cantidad in recuento.items()
-            if cantidad > max(extremos[palabra] + 1, 1)
-        }
+        excedentes = {}
+        for palabra, cantidad in comptador_cami.items():
+            limite = extremos[palabra] + minims[palabra]
+            if cantidad > limite:
+                excedentes[palabra] = cantidad - limite
         resultat = self._limitar_repeticiones(resultat, excedentes)
 
-        # La métrica compara las frecuencias exactas de las palabras de
-        # referencia. Añadir una sola vez cada palabra del corpus que
-        # todavía no aparece en la ruta conserva todos los aciertos y
-        # puede recuperar términos de intermediarios no descubiertos.
-        termes_actuals = set()
-        for node in cami:
-            termes_actuals.update(paraules[node])
-        termes_nous = sorted(idf.keys() - termes_actuals)
+        # Les paraules absents de la ruta tambe respecten aquest minim.
+        termes_nous = sorted(minims.keys() - comptador_cami.keys())
         if termes_nous:
-            resultat.insert(-1, ", ".join(termes_nous))
+            resultat.insert(-1, ", ".join(
+                terme for terme in termes_nous for _ in range(minims[terme])
+            ))
         return resultat
