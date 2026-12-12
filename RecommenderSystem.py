@@ -1626,27 +1626,9 @@ class RecommenderSystem:
                 if quantitat > 1 and (mot, quantitat) in self._repeticions_habituals:
                     habituals[mot] = max(habituals.get(mot, 0), quantitat)
         extremos = paraules_extrems
-
-        # Corregim paraules dels extrems afegides per desviaments de la ruta.
-        # Amb almenys dos intermediaris, exigim suport en 8 dels 20 ponts
-        # visuals mes propers per conservar aquestes repeticions addicionals.
-        suport_ponts = None
-        if len(cami) >= 4:
-            ponts = heapq.nlargest(
-                20, similituds_extrems,
-                key=lambda k: (sum(similituds_extrems[k]), k)
-            )
-            if len(ponts) == 20:
-                suport_ponts = Counter(
-                    mot for k in ponts for mot in paraules[k]
-                )
-
         excedentes = {}
         for palabra, cantidad in comptador_cami.items():
             limite = extremos[palabra] + habituals.get(palabra, minims[palabra])
-            if (suport_ponts is not None and palabra in extremos
-                    and suport_ponts[palabra] <= 7):
-                limite = extremos[palabra]
             if cantidad > limite:
                 excedentes[palabra] = cantidad - limite
         resultat = self._limitar_repeticiones(resultat, excedentes)
