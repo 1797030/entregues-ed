@@ -263,6 +263,13 @@ class RecommenderSystem:
 
                 self.norm_text[clau] = normalitzat_text
 
+        # Si els vectors de text coincideixen, el producte escalar
+        # és constant. Amb vectors diferents es calcula per parella.
+        self._sim_text_constant = None
+        primer = next(iter(self.norm_text.values()), None)
+        if primer is not None and all(v == primer for v in self.norm_text.values()):
+            self._sim_text_constant = max(0.0, self.cosine_similarity(primer, primer))
+
         # Matriu de vectors normalitzats.
         if np is not None and self.image_matrix:
 
@@ -1136,6 +1143,9 @@ class RecommenderSystem:
             final: tots_prompts[final]
         }
 
+        # sumprod està disponible des de Python 3.12.
+        producte = getattr(math, "sumprod", self.cosine_similarity)
+
         # Weighted textual similarity
         def similitud_text(a, b):
 
@@ -1158,9 +1168,11 @@ class RecommenderSystem:
             lexical = interseccio / unio if unio else 0.0
             if a not in self.norm_text or b not in self.norm_text:
                 return lexical
-            semantic = max(0.0, self.cosine_similarity(
-                self.norm_text[a], self.norm_text[b]
-            ))
+            semantic = self._sim_text_constant
+            if semantic is None:
+                semantic = max(0.0, producte(
+                    self.norm_text[a], self.norm_text[b]
+                ))
             weight = 0.25
             return (1 - weight) * lexical + weight * semantic
 
@@ -1197,7 +1209,7 @@ class RecommenderSystem:
             sims_inici = None
             sims_final = None
 
-        similitud_extrems = self.cosine_similarity(
+        similitud_extrems = producte(
             vector_inici,
             vector_final
         )
@@ -1223,6 +1235,8 @@ class RecommenderSystem:
             final: 1.0
         }
 
+        millor_pont = None
+        millor_suma = -math.inf
         for clau in tots_prompts:
 
             if clau == inici or clau == final:
@@ -1239,15 +1253,20 @@ class RecommenderSystem:
 
                 vector = self.norm_image[clau]
 
-                vi = self.cosine_similarity(
+                vi = producte(
                     vector_inici,
                     vector
                 )
 
-                vf = self.cosine_similarity(
+                vf = producte(
                     vector_final,
                     vector
                 )
+
+            if vi + vf > millor_suma:
+                millor_suma = vi + vf
+                millor_pont = clau
+                pitjor_similitud = min(vi, vf)
 
             ti = similitud_text(inici, clau)
             tf = similitud_text(final, clau)
@@ -1401,7 +1420,7 @@ class RecommenderSystem:
 
                 else:
 
-                    sim_visual = self.cosine_similarity(
+                    sim_visual = producte(
                         self.norm_image[a],
                         self.norm_image[b]
                     )
@@ -1537,6 +1556,17 @@ class RecommenderSystem:
         # ======================================================
         # 7. RETURN PROMPTS
         # ======================================================
+
+        # Simplifiquem camins llargs només si hi ha una imatge central
+        # que s'acosta a tots dos extrems i aporta vocabulari diferent.
+        if (len(cami) > 3 and millor_pont in cami[1:-1]
+                and 0.30 <= progres[millor_pont] <= 0.70
+                and pitjor_similitud > similitud_extrems):
+            termes = paraules[millor_pont].keys()
+            if all(2 * len(termes & paraules[k].keys()) <
+                   len(termes | paraules[k].keys()) for k in (inici, final)):
+                cami = [inici, millor_pont, final]
+                comptador_cami = paraules_extrems + paraules[millor_pont]
 
         self._ultim_cami = cami
 
