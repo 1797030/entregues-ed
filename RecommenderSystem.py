@@ -824,6 +824,13 @@ class RecommenderSystem:
             in paraules.items()
         }
 
+        # Índex invertit per calcular interseccions només on hi ha
+        # paraules compartides amb un dels extrems.
+        self._docs_per_mot = {}
+        for clau, mots in paraules.items():
+            for mot, quantitat in mots.items():
+                self._docs_per_mot.setdefault(mot, []).append((clau, quantitat))
+
         self._text_cache = (
             self.image_data,
             tots_prompts,
@@ -844,7 +851,8 @@ class RecommenderSystem:
         inici,
         final,
         collisions=None,
-        penalitzacio=0.0
+        penalitzacio=0.0,
+        preparar_veins=None
     ):
 
         n = len(graf)
@@ -859,34 +867,6 @@ class RecommenderSystem:
         })
 
         for k in valors_k:
-
-            graf_reduit = {}
-
-            for clau, arestes in graf.items():
-
-                if penalitzacio and collisions is not None:
-
-                    veins = (
-                        (
-                            vei,
-                            pes + penalitzacio
-                            * collisions[vei]
-                        )
-                        for vei, pes
-                        in arestes.items()
-                    )
-
-                else:
-
-                    veins = arestes.items()
-
-                veins = heapq.nsmallest(
-                    k,
-                    veins,
-                    key=lambda x: (x[1], x[0])
-                )
-
-                graf_reduit[clau] = dict(veins)
 
             distancies = {inici: 0.0}
             predecessors = {}
@@ -905,10 +885,14 @@ class RecommenderSystem:
                 if actual == final:
                     break
 
-                for vei, pes in graf_reduit[
-                    actual
-                ].items():
-
+                # Només cal explorar veïns quan Dijkstra arriba al node.
+                if preparar_veins is not None:
+                    preparar_veins(actual)
+                veins = graf[actual].items()
+                if penalitzacio and collisions is not None:
+                    veins = ((vei, pes + penalitzacio * collisions[vei])
+                             for vei, pes in veins)
+                for vei, pes in heapq.nsmallest(k, veins, key=lambda x: (x[1], x[0])):
                     nova_distancia = distancia + pes
 
                     if nova_distancia < distancies.get(
@@ -1176,7 +1160,9 @@ class RecommenderSystem:
                 - interseccio
             )
 
-            lexical = interseccio / unio if unio else 0.0
+            return combinar_text(a, b, interseccio / unio if unio else 0.0)
+
+        def combinar_text(a, b, lexical):
             if a not in self.norm_text or b not in self.norm_text:
                 return lexical
             semantic = self._sim_text_constant
@@ -1246,6 +1232,22 @@ class RecommenderSystem:
             final: 1.0
         }
 
+        def similituds_text_extrem(extrem):
+            comuns = {}
+            for mot, freq in paraules[extrem].items():
+                pes = idf[mot]
+                for clau, quantitat in self._docs_per_mot[mot]:
+                    comuns.setdefault(clau, []).append(pes * min(freq, quantitat))
+            similituds = {}
+            for clau, valors in comuns.items():
+                inter = math.fsum(valors)
+                unio = pesos_totals[extrem] + pesos_totals[clau] - inter
+                similituds[clau] = inter / unio if unio else 0.0
+            return similituds
+
+        text_inici = similituds_text_extrem(inici)
+        text_final = similituds_text_extrem(final)
+        similituds_extrems = {}
         millor_pont = None
         millor_suma = -math.inf
         for clau in tots_prompts:
@@ -1274,13 +1276,14 @@ class RecommenderSystem:
                     vector
                 )
 
+            similituds_extrems[clau] = (vi, vf)
             if vi + vf > millor_suma:
                 millor_suma = vi + vf
                 millor_pont = clau
                 pitjor_similitud = min(vi, vf)
 
-            ti = similitud_text(inici, clau)
-            tf = similitud_text(final, clau)
+            ti = combinar_text(inici, clau, text_inici.get(clau, 0.0))
+            tf = combinar_text(final, clau, text_final.get(clau, 0.0))
 
             hi = (
                 (1 - self._pes_textual) * vi
@@ -1415,15 +1418,22 @@ class RecommenderSystem:
 
             matriu_similituds = None
 
-        for i in range(len(nodes)):
+        index_node = {node: i for i, node in enumerate(nodes)}
 
-            a = nodes[i]
-
-            for j in range(i + 1, len(nodes)):
-
-                b = nodes[j]
-
-                if vectoritzat:
+        def preparar_veins(a):
+            if len(graf[a]) == len(nodes) - 1:
+                return
+            i = index_node[a]
+            for j, b in enumerate(nodes):
+                if a == b or b in graf[a]:
+                    continue
+                if a in (inici, final) or b in (inici, final):
+                    extrem, altre = (a, b) if a in (inici, final) else (b, a)
+                    if altre in (inici, final):
+                        sim_visual = similitud_extrems
+                    else:
+                        sim_visual = similituds_extrems[altre][int(extrem == final)]
+                elif vectoritzat:
 
                     sim_visual = float(
                         matriu_similituds[i, j]
@@ -1487,7 +1497,8 @@ class RecommenderSystem:
         cami = self._dijkstra(
             graf,
             inici,
-            final
+            final,
+            preparar_veins=preparar_veins
         )
 
         if not cami:
@@ -1550,6 +1561,7 @@ class RecommenderSystem:
                 graf,
                 inici,
                 final,
+                preparar_veins=preparar_veins,
                 collisions=collisions,
                 penalitzacio=self._penalitzacio_repeticio
             )
