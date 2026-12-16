@@ -523,23 +523,85 @@ class RecommenderSystem:
 
         self._preparar_index_python()
 
-            signatura = self._index_binari[
-                clau_consulta
-            ]
+        signatura = self._index_binari[
+            clau_consulta
+        ]
 
-            # Es recorren totes les signatures i es calcula el cosinus complet
-            # en la selecció.
-            quantitat = max(100, k)
+        # Es recorren totes les signatures i es calcula el cosinus complet
+        # en la selecció.
+        quantitat = max(100, k)
 
-            propers = heapq.nsmallest(
-                quantitat,
+        propers = heapq.nsmallest(
+            quantitat,
+            (
+                (
+                    (signatura ^ bits).bit_count(),
+                    clau
+                )
+                for clau, bits
+                in self._index_binari.items()
+                if clau != clau_consulta
+            )
+        )
+
+        top = heapq.nlargest(
+            k,
+            (
+                (
+                    self.cosine_similarity(
+                        vector_consulta,
+                        self.norm_image[clau]
+                    ),
+                    clau
+                )
+                for _, clau in propers
+            ),
+            key=lambda x: x[0]
+        )
+
+        # El resultat provisional en la posició k decideix si s'amplia la
+        # cerca.
+        if (
+            top
+            and top[-1][0] < 0.60
+            and len(propers)
+            < len(self.norm_image) - 1
+        ):
+
+            top = heapq.nlargest(
+                k,
                 (
                     (
-                        (signatura ^ bits).bit_count(),
+                        self.cosine_similarity(
+                            vector_consulta,
+                            self.norm_image[clau]
+                        ),
                         clau
                     )
-                    for clau, bits
-                    in self._index_binari.items()
+                    for clau
+                    in self._candidats_index(
+                        clau_consulta,
+                        k
+                    )
+                    if clau != clau_consulta
+                ),
+                key=lambda x: x[0]
+            )
+
+        elif (
+            top
+            and top[-1][0] < 0.70
+            and len(propers) < len(self.norm_image) - 1
+        ):
+
+            # Entre 0,60 i 0,70 s'amplia a 250 signatures. Per sota de
+            # 0,60, s'executa la branca anterior, que recorre als grups de
+            # vuit bits.
+            propers_ampliats = heapq.nsmallest(
+                max(250, k),
+                (
+                    ((signatura ^ bits).bit_count(), clau)
+                    for clau, bits in self._index_binari.items()
                     if clau != clau_consulta
                 )
             )
@@ -554,77 +616,15 @@ class RecommenderSystem:
                         ),
                         clau
                     )
-                    for _, clau in propers
+                    for _, clau in propers_ampliats
                 ),
                 key=lambda x: x[0]
             )
 
-            # El resultat provisional en la posició k decideix si s'amplia la
-            # cerca.
-            if (
-                top
-                and top[-1][0] < 0.60
-                and len(propers)
-                < len(self.norm_image) - 1
-            ):
-
-                top = heapq.nlargest(
-                    k,
-                    (
-                        (
-                            self.cosine_similarity(
-                                vector_consulta,
-                                self.norm_image[clau]
-                            ),
-                            clau
-                        )
-                        for clau
-                        in self._candidats_index(
-                            clau_consulta,
-                            k
-                        )
-                        if clau != clau_consulta
-                    ),
-                    key=lambda x: x[0]
-                )
-
-            elif (
-                top
-                and top[-1][0] < 0.70
-                and len(propers) < len(self.norm_image) - 1
-            ):
-
-                # Entre 0,60 i 0,70 s'amplia a 250 signatures. Per sota de
-                # 0,60, s'executa la branca anterior, que recorre als grups de
-                # vuit bits.
-                propers_ampliats = heapq.nsmallest(
-                    max(250, k),
-                    (
-                        ((signatura ^ bits).bit_count(), clau)
-                        for clau, bits in self._index_binari.items()
-                        if clau != clau_consulta
-                    )
-                )
-
-                top = heapq.nlargest(
-                    k,
-                    (
-                        (
-                            self.cosine_similarity(
-                                vector_consulta,
-                                self.norm_image[clau]
-                            ),
-                            clau
-                        )
-                        for _, clau in propers_ampliats
-                    ),
-                    key=lambda x: x[0]
-                )
-
-            gallery.images = [
-                clau
-                for _, clau in top
-            ]
+        gallery.images = [
+            clau
+            for _, clau in top
+        ]
 
         if k == 10:
 
